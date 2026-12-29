@@ -1,24 +1,60 @@
-// Your bot's behaviour. Add commands here; grammY's docs (grammy.dev) cover
-// keyboards, sessions, files, inline queries and everything else.
-
-import { InlineKeyboard } from "grammy"
 
 export function registerCommands(bot) {
-  bot.command("start", (ctx) =>
-    ctx.reply(`Hi ${ctx.from?.first_name ?? "there"}. I am alive and hosted on FadeHost. Send /help to see what I can do.`, {
-      reply_markup: new InlineKeyboard().text("Ping me", "ping"),
-    }),
-  )
+  bot.command("start", async (ctx) => {
+    await ctx.reply(
+      "أهلاً بيك في ANUBIS-EG 🤖\nأنا مساعدك الذكي. ابعتلي أي سؤال وهجاوبك."
+    );
+  });
 
-  bot.command("help", (ctx) =>
-    ctx.reply(["Commands:", "/start  say hello", "/help   this list", "/ping   check I am awake", "/id     show chat and user ids", "", "Send me any text and I echo it back."].join("\n")),
-  )
+  bot.command("help", async (ctx) => {
+    await ctx.reply("ابعت سؤالك مباشرة، وأنا هحاول أساعدك.");
+  });
 
-  bot.command("ping", (ctx) => ctx.reply("pong"))
+  bot.on("message:text", async (ctx) => {
+    const text = ctx.message.text;
 
-  bot.command("id", (ctx) => ctx.reply(`Chat id: ${ctx.chat.id}\nYour id: ${ctx.from?.id ?? "unknown"}`))
+    if (text.startsWith("/")) return;
 
-  bot.callbackQuery("ping", (ctx) => ctx.answerCallbackQuery({ text: "pong" }))
+    const apiKey = process.env.GEMINI_API_KEY;
 
-  bot.on("message:text", (ctx) => ctx.reply(ctx.message.text))
+    if (!apiKey) {
+      return ctx.reply("مفتاح Gemini مش متظبط على السيرفر.");
+    }
+
+    await ctx.reply("⏳ بفكر في إجابتك...");
+
+    try {
+      const response = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [{ text }]
+              }
+            ]
+          })
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error?.message || "Gemini API error");
+      }
+
+      const answer =
+        data.candidates?.[0]?.content?.parts
+          ?.map(part => part.text || "")
+          .join("") || "مش قادر أطلع إجابة دلوقتي.";
+
+      await ctx.reply(answer.slice(0, 4000));
+
+    } catch (error) {
+      console.error("Gemini error:", error);
+      await ctx.reply("حصل خطأ أثناء الاتصال بالذكاء الاصطناعي. حاول تاني.");
+    }
+  });
 }
