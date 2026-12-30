@@ -1,7 +1,6 @@
 
 import { GoogleGenAI } from "@google/genai";
 import AdmZip from "adm-zip";
-import { Bot, InlineKeyboard } from "grammy";
 import fs from "node:fs";
 import path from "node:path";
 import dns from "node:dns/promises";
@@ -12,7 +11,7 @@ import crypto from "node:crypto";
 const OWNER = String(process.env.OWNER_ID || "");
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const API_KEY = process.env.GEMINI_API_KEY || "";
-const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
 const ai = API_KEY ? new GoogleGenAI({ apiKey: API_KEY }) : null;
 
@@ -25,8 +24,7 @@ let db = {
   users: {},
   blocked: [],
   maintenance: false,
-  scans: [],
-  allowedHosts: []
+  scans: []
 };
 
 try {
@@ -46,61 +44,60 @@ function isOwner(ctx) {
   return OWNER && String(ctx.from?.id) === OWNER;
 }
 
-function keyboard() {
-  return new InlineKeyboard()
-    .text("🌐 فحص موقع", "site")
-    .text("📡 فحص شبكة", "network")
-    .row()
-    .text("📦 تحليل APK", "apk")
-    .text("💻 تحليل كود", "code")
-    .row()
-    .text("🧠 مساعد الذكاء الاصطناعي", "ai")
-    .row()
-    .text("📊 الإحصائيات", "stats")
-    .text("❓ المساعدة", "help");
-}
-
-function logScan(type, user, result) {
-  db.scans.push({
-    id: crypto.randomUUID(),
-    type,
-    user: String(user),
-    date: new Date().toISOString(),
-    result
-  });
-
-  if (db.scans.length > 500) {
-    db.scans = db.scans.slice(-500);
+async function askAI(question) {
+  if (!API_KEY || !ai) {
+    return "خطأ: لم يتم ضبط GEMINI_API_KEY في FadeHost.";
   }
 
-  save();
-}
+  try {
+    const result = await ai.models.generateContent({
+      model: MODEL,
+      contents: question,
+      config: {
+        systemInstruction: `
+أنت ANUBIS-EG، مساعد متخصص في:
+Linux وKali وTermux وPython وJavaScript
+Android وAPK وReverse Engineering
+Network Security وWeb Security وAPI Security
+Code Review وVulnerability Analysis.
 
-async function askAI(question) {
-  if (!ai) return "لم يتم إعداد مفتاح Gemini.";
-
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: question,
-    config: {
-      systemInstruction: `
-أنت ANUBIS-EG، مساعد متخصص في الأمن السيبراني والبرمجة.
-تحدث بالعربية.
-حلل الأدلة الفعلية ولا تدّع اكتشاف ثغرة دون دليل.
-اشرح Linux وPython وAndroid وAPK وWeb وNetwork Security.
-اقترح إصلاحات عملية.
-لا تساعد على سرقة الحسابات أو الوصول غير المصرح.
+أجب باللغة العربية المصرية الواضحة.
+اشرح الخطوات عمليًا.
+لا تخترع نتائج فحص.
+فرّق بين الثغرات المؤكدة والمؤشرات المحتملة.
+قدّم حلولًا لإصلاح المشاكل.
+ساعد في الاختبارات الأمنية المصرح بها فقط.
 `
-    }
-  });
+      }
+    });
 
-  return response.text || "لم يصل رد.";
+    return result.text || "لم يرجع Gemini إجابة.";
+
+  } catch (error) {
+    console.error("Gemini error:", error);
+
+    const message = String(error.message || error);
+
+    if (message.includes("404") || message.includes("NOT_FOUND")) {
+      return "موديل Gemini غير متاح. راجع GEMINI_MODEL في إعدادات FadeHost.";
+    }
+
+    if (message.includes("429")) {
+      return "تم تجاوز حد طلبات Gemini مؤقتًا. حاول بعد قليل.";
+    }
+
+    if (message.includes("403")) {
+      return "مفتاح Gemini غير مصرح له باستخدام هذا الموديل.";
+    }
+
+    return "حدث خطأ أثناء الاتصال بـ Gemini: " + message.slice(0, 300);
+  }
 }
 
 function validPublicIPv4(ip) {
   if (net.isIP(ip) !== 4) return false;
 
-  const [a,b,c] = ip.split(".").map(Number);
+  const [a,b] = ip.split(".").map(Number);
 
   return !(
     a === 0 || a === 10 || a === 127 || a >= 224 ||
@@ -133,7 +130,7 @@ function checkHTTPS(url, ip) {
       timeout: 7000,
       lookup: (_host, _opts, cb) => cb(null, ip, 4),
       servername: new URL(url).hostname,
-      headers: { "User-Agent": "ANUBIS-EG/3.0" }
+      headers: { "User-Agent": "ANUBIS-EG/3.1" }
     }, res => {
       res.resume();
       resolve({
@@ -163,8 +160,6 @@ async function scanWebsite(raw) {
   const ip = await resolvePublicHost(url.hostname);
   const result = await checkHTTPS(url, ip);
 
-  const headers = result.headers;
-
   const checks = [
     ["HSTS", "strict-transport-security"],
     ["CSP", "content-security-policy"],
@@ -173,19 +168,13 @@ async function scanWebsite(raw) {
     ["Permissions-Policy", "permissions-policy"]
   ].map(([name, key]) => ({
     name,
-    present: Boolean(headers[key])
+    present: Boolean(result.headers[key])
   }));
 
-  return {
-    ip,
-    status: result.status,
-    checks
-  };
+  return { ip, status: result.status, checks };
 }
 
-const PORTS = [
-  22, 80, 443, 8080, 8443
-];
+const PORTS = [22, 80, 443, 8080, 8443];
 
 function checkPort(host, port) {
   return new Promise(resolve => {
@@ -217,15 +206,11 @@ async function scanNetwork(host) {
     }))
   );
 
-  return {
-    ip,
-    ports: results
-  };
+  return { ip, ports: results };
 }
 
 function analyzeAPK(buffer) {
-  if (buffer.length < 4 ||
-      buffer.subarray(0, 2).toString() !== "PK") {
+  if (buffer.length < 4 || buffer.subarray(0, 2).toString() !== "PK") {
     throw new Error("الملف ليس APK/ZIP صالحًا.");
   }
 
@@ -238,62 +223,36 @@ function analyzeAPK(buffer) {
 
   const names = entries.map(x => x.entryName);
 
-  const dex = names.filter(
-    x => /^classes\d*\.dex$/.test(x)
-  );
-
-  const native = names.filter(
-    x => x.endsWith(".so")
-  );
-
   const manifest = zip.getEntry("AndroidManifest.xml");
-
-  const suspiciousNames = names.filter(
-    x => /(\.\.\/|^\/)/.test(x)
-  );
 
   return {
     files: entries.length,
-    dex: dex.length,
-    native: native.length,
+    dex: names.filter(x => /^classes\d*\.dex$/.test(x)).length,
+    native: names.filter(x => x.endsWith(".so")).length,
     manifest: Boolean(manifest),
-    suspiciousPaths: suspiciousNames.slice(0, 20),
     sha256: crypto.createHash("sha256").update(buffer).digest("hex")
   };
 }
 
 function analyzeSource(code) {
-  const patterns = [
-    {
-      name: "استخدام eval",
-      regex: /\beval\s*\(/g
-    },
-    {
-      name: "تنفيذ أوامر نظام",
-      regex: /\b(exec|execSync|spawn)\s*\(/g
-    },
-    {
-      name: "إعداد TLS غير آمن",
-      regex: /rejectUnauthorized\s*:\s*false/g
-    },
-    {
-      name: "كلمة مرور أو مفتاح محتمل",
-      regex: /(api_key|secret|password|token)\s*[:=]\s*["'][^"']+["']/ig
-    },
-    {
-      name: "استعلام SQL مبني مباشرة",
-      regex: /(?:SELECT|INSERT|UPDATE|DELETE)[\s\S]{0,100}\+/ig
-    }
+  const rules = [
+    ["استخدام eval", /\beval\s*\(/g],
+    ["تنفيذ أوامر النظام", /\b(exec|execSync|spawn)\s*\(/g],
+    ["إعداد TLS غير آمن", /rejectUnauthorized\s*:\s*false/g],
+    ["كلمة مرور أو مفتاح محتمل",
+      /(api_key|secret|password|token)\s*[:=]\s*["'][^"']+["']/ig],
+    ["استعلام SQL مبني مباشرة",
+      /(?:SELECT|INSERT|UPDATE|DELETE)[\s\S]{0,100}\+/ig]
   ];
 
   const findings = [];
 
-  for (const pattern of patterns) {
+  for (const [name, regex] of rules) {
     let match;
 
-    while ((match = pattern.regex.exec(code)) !== null) {
+    while ((match = regex.exec(code)) !== null) {
       findings.push({
-        name: pattern.name,
+        name,
         line: code.slice(0, match.index).split("\n").length
       });
     }
@@ -329,8 +288,25 @@ export function registerCommands(bot) {
 
   bot.command("start", ctx =>
     ctx.reply(
-      "🦂 ANUBIS-EG ULTIMATE\n\nاختر الخدمة:",
-      { reply_markup: keyboard() }
+      "🦂 ANUBIS-EG V3\n\nاختر الخدمة:",
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "🌐 فحص موقع", callback_data: "site" },
+              { text: "📡 فحص شبكة", callback_data: "network" }
+            ],
+            [
+              { text: "📦 تحليل APK", callback_data: "apk" },
+              { text: "💻 تحليل كود", callback_data: "code" }
+            ],
+            [
+              { text: "🧠 الذكاء الاصطناعي", callback_data: "ai" },
+              { text: "❓ المساعدة", callback_data: "help" }
+            ]
+          ]
+        }
+      }
     )
   );
 
@@ -349,21 +325,30 @@ export function registerCommands(bot) {
 
   bot.command("site", async ctx => {
     try {
-      const url = ctx.match.trim();
-      if (!url) return ctx.reply("اكتب /site https://example.com");
+      if (!ctx.match.trim()) {
+        return ctx.reply("اكتب /site https://example.com");
+      }
 
       await ctx.reply("جارٍ فحص الموقع...");
-      const result = await scanWebsite(url);
+      const result = await scanWebsite(ctx.match.trim());
 
-      logScan("website", ctx.from.id, result);
+      db.scans.push({
+        type: "website",
+        user: String(ctx.from.id),
+        date: new Date().toISOString(),
+        result
+      });
+
+      save();
 
       await ctx.reply(
         `🌐 SITE REPORT\nIP: ${result.ip}\nHTTP: ${result.status}\n\n` +
         result.checks.map(x =>
           `${x.present ? "✅" : "❌"} ${x.name}`
         ).join("\n") +
-        "\n\nهذا فحص إعدادات حماية أولي."
+        "\n\nفحص إعدادات حماية أولي فقط."
       );
+
     } catch (e) {
       await ctx.reply(`خطأ: ${e.message}`);
     }
@@ -372,12 +357,20 @@ export function registerCommands(bot) {
   bot.command("ports", async ctx => {
     try {
       const host = ctx.match.trim();
+
       if (!host) return ctx.reply("اكتب /ports example.com");
 
       await ctx.reply("جارٍ فحص المنافذ المحددة...");
       const result = await scanNetwork(host);
 
-      logScan("network", ctx.from.id, result);
+      db.scans.push({
+        type: "network",
+        user: String(ctx.from.id),
+        date: new Date().toISOString(),
+        result
+      });
+
+      save();
 
       await ctx.reply(
         `📡 NETWORK REPORT\nIP: ${result.ip}\n\n` +
@@ -385,6 +378,7 @@ export function registerCommands(bot) {
           `${x.open ? "🟢" : "⚪"} ${x.port}/tcp`
         ).join("\n")
       );
+
     } catch (e) {
       await ctx.reply(`خطأ: ${e.message}`);
     }
@@ -399,12 +393,10 @@ export function registerCommands(bot) {
       return ctx.reply("الحد الأقصى 8MB.");
     }
 
-    const supported = [
+    if (![
       ".apk", ".js", ".py", ".txt",
       ".json", ".java", ".kt", ".xml"
-    ];
-
-    if (!supported.includes(ext)) {
+    ].includes(ext)) {
       return ctx.reply("نوع الملف غير مدعوم.");
     }
 
@@ -412,6 +404,7 @@ export function registerCommands(bot) {
 
     try {
       const file = await ctx.getFile();
+
       const response = await fetch(
         `https://api.telegram.org/file/bot${TOKEN}/${file.file_path}`
       );
@@ -424,38 +417,49 @@ export function registerCommands(bot) {
         throw new Error("حجم الملف أكبر من الحد.");
       }
 
-      let report;
-
       if (ext === ".apk") {
-        report = analyzeAPK(buffer);
+        const result = analyzeAPK(buffer);
 
-        logScan("apk", ctx.from.id, report);
+        db.scans.push({
+          type: "apk",
+          user: String(ctx.from.id),
+          date: new Date().toISOString(),
+          result
+        });
+
+        save();
 
         await ctx.reply(
           `📦 APK REPORT\n` +
-          `Files: ${report.files}\n` +
-          `DEX: ${report.dex}\n` +
-          `Native libraries: ${report.native}\n` +
-          `Manifest: ${report.manifest}\n` +
-          `SHA256: ${report.sha256}\n` +
-          `Suspicious paths: ${report.suspiciousPaths.length}\n\n` +
-          "هذا تحليل بنية وليس تحليلًا كاملًا للسلوك."
+          `Files: ${result.files}\n` +
+          `DEX: ${result.dex}\n` +
+          `Native libraries: ${result.native}\n` +
+          `Manifest: ${result.manifest}\n` +
+          `SHA256: ${result.sha256}\n\n` +
+          "تحليل بنية أولي، وليس تحليلًا كاملًا للسلوك."
         );
+
       } else {
         const findings = analyzeSource(buffer.toString("utf8"));
 
-        report = findings;
+        db.scans.push({
+          type: "code",
+          user: String(ctx.from.id),
+          date: new Date().toISOString(),
+          result: findings
+        });
 
-        logScan("code", ctx.from.id, report);
+        save();
 
         await ctx.reply(
           `💻 CODE AUDIT\n\n` +
           (findings.map(x =>
             `${x.name} — السطر ${x.line}`
-          ).join("\n") || "لا توجد أنماط مطابقة للقواعد الحالية.") +
+          ).join("\n") || "لا توجد أنماط مطابقة.") +
           "\n\nالنتائج مؤشرات تحتاج مراجعة."
         );
       }
+
     } catch (e) {
       await ctx.reply(`خطأ: ${e.message}`);
     }
@@ -466,11 +470,13 @@ export function registerCommands(bot) {
 
     try {
       await ctx.reply("🧠 ANUBIS يفكر...");
+
       const answer = await askAI(ctx.message.text);
 
       for (let i = 0; i < answer.length; i += 3900) {
         await ctx.reply(answer.slice(i, i + 3900));
       }
+
     } catch (e) {
       await ctx.reply(`خطأ AI: ${e.message}`);
     }
@@ -576,15 +582,5 @@ export function registerCommands(bot) {
   bot.callbackQuery("ai", async ctx => {
     await ctx.answerCallbackQuery();
     await ctx.reply("اكتب سؤالك.");
-  });
-
-  bot.callbackQuery("stats", async ctx => {
-    await ctx.answerCallbackQuery();
-
-    if (!isOwner(ctx)) {
-      return ctx.reply("غير مصرح.");
-    }
-
-    await ctx.reply(`عدد الفحوصات: ${db.scans.length}`);
   });
 }
